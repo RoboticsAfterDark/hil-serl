@@ -7,6 +7,7 @@ https://github.com/rail-berkeley/hil-serl/blob/main/serl_launcher/serl_launcher/
 """
 
 from dataclasses import dataclass
+import math
 from collections import deque
 import random
 
@@ -35,8 +36,8 @@ class QNetwork(nn.Module):
             nn.Linear(256, 1),
         )
 
-    def forward(self, x):
-        return self.q_value_network(x)
+    def forward(self, state: torch.Tensor, action: torch.Tensor):
+        return self.q_value_network(torch.cat((state, action), dim=-1))
 
 
 class ActorNetwork(nn.Module):
@@ -63,8 +64,8 @@ class ActorNetwork(nn.Module):
         self.mean_head = nn.Linear(256, action_dim)
         self.log_std_head = nn.Linear(256, action_dim)
 
-    def forward(self, x: torch.Tensor):
-        shared_features = self.backbone(x)
+    def forward(self, state: torch.Tensor):
+        shared_features = self.backbone(state)
         mean = self.mean_head(shared_features)
         log_std = self.log_std_head(shared_features)
 
@@ -109,15 +110,21 @@ class SACAgent():
 
     @dataclass
     class Transition:
+        """(state_dim,)"""
         state: torch.Tensor
+        """(action_dim,)"""
         action: torch.Tensor
+        """(state_dim,)"""
         next_state: torch.Tensor
-        reward: float
-        done: int  # 0 or 1
+        """(1,)"""
+        reward: torch.Tensor
+        """(1,)"""
+        done: torch.Tensor
 
     def __init__(self, state_dim:int, action_dim:int, policy_updates_per_env_step:int=1,
-                 replay_buffer_size:int=10e6, batch_size:int=256, learning_rate:int=3e-4,
-                 discount_factor:float=0.99):
+                 replay_buffer_size:int=10_000_000, batch_size:int=256, learning_rate:int=3e-4,
+                 discount_factor:float=0.99, entropy_scaling_factor:float=0.2,
+                 target_smooth_coef:float=0.995):
 
         self.actor = ActorNetwork(state_dim, action_dim)
 
@@ -133,9 +140,13 @@ class SACAgent():
         self.q1_target.requires_grad_(False)
         self.q2_target.requires_grad_(False)
 
-        self.actor_optimizer = torch.optim.adam(self.actor.parameters(), lr=learning_rate)
-        self.q1_optimizer = torch.optim.adam(self.q1.parameters(), lr=learning_rate)
-        self.q2_optimizer = torch.optim.adam(self.q2.parameters(), lr=learning_rate)
+        self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=learning_rate)
+        self.q1_optimizer = torch.optim.Adam(self.q1.parameters(), lr=learning_rate)
+        self.q2_optimizer = torch.optim.Adam(self.q2.parameters(), lr=learning_rate)
+
+        self.q1_loss = QNetworkLoss()
+        self.q2_loss = QNetworkLoss()
+        self.actor_loss = ActorLoss()
 
         # D: stores state transitions Transition {s,a,s',r,d}
         self.replay_buffer = deque(maxlen=replay_buffer_size)
@@ -146,17 +157,35 @@ class SACAgent():
 
         self.discount_factor = discount_factor
 
-    def select_action(self, state:torch.Tensor):
+        self.entropy_scaling_factor = entropy_scaling_factor
 
-        # Add in batches (batch_size, state_dim)
-        state_tensor = state_tensor.unsqueeze(0)
-        with torch.no_grad():
-            # Reparameterization trick
-            mean, log_std = self.actor(state)
-            noise = torch.randn_like(mean)
-            action = torch.tanh(mean + log_std * noise)
+        # ρ = 1-τ
+        self.target_smooth_coef = target_smooth_coef
 
-        return action.squeeze()  # Remove batch
+    def select_action(self, state: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Sample an action and calculate its log probability.
+
+        Args:
+            state (batch_size, state_dim): Current state, s.
+
+        Returns:
+            (batch_size, action_dim) The action.
+            (batch_size, 1) The action's log probability.
+        """
+
+        # Reparameterization trick
+        mean, log_std = self.actor(state)
+        std = log_std.exp()
+        noise = torch.randn_like(mean)
+        u = mean + std * noise
+        action = torch.tanh(u)
+
+        # Now get logprob: https://github.com/openai/spinningup/blob/038665d62d569055401d91856abb287263096178/spinup/algos/pytorch/sac/core.py#L59
+        log_prob = (torch.distributions.Normal(mean, std).log_prob(u).sum(dim=-1) 
+                    - (2 * (math.log(2) - u - torch.softplus(-2*u))).sum(dim=1)).unsqueeze(-1)
+
+        return action, log_prob
 
     def update_policy(self, state:torch.Tensor, action:torch.Tensor, next_state:torch.Tensor, 
                       reward:float, done:int):
@@ -165,9 +194,9 @@ class SACAgent():
         and result.
 
         Args:
-            state: s
-            action: a
-            next_state: s'
+            state (state_dim,): s
+            action (action_dim,): a
+            next_state (state_dim,): s'
             reward: r
             done: d
         """
@@ -177,27 +206,66 @@ class SACAgent():
             state=state,
             action=action,
             next_state=next_state,
-            reward=reward,
-            done=done,
+            reward=torch.as_tensor(reward, dtype=torch.float32).reshape(1),
+            done=torch.as_tensor(done, dtype=torch.float32).reshape(1),
         )
         self.replay_buffer.append(transition)
 
+        if len(self.replay_buffer) < self.batch_size:
+            return
 
         for _ in range(self.policy_updates_per_env_step):
 
             # Randomly sample a batch of transitions
             batch = random.sample(list(self.replay_buffer), self.batch_size)
+            buf_state = torch.stack([transition.state for transition in batch])
+            buf_action = torch.stack([transition.action for transition in batch])
+            buf_next_state = torch.stack([transition.next_state for transition in batch])
+            buf_reward = torch.stack([transition.reward for transition in batch])
+            buf_done = torch.stack([transition.done for transition in batch])
 
             # Compute target for Q function
-            # target = reward + (1 - self.discount_factor)
+            # y(r,s',d) =r + (1-d)( min[Q1target(s',ã'), Q2target(s',ã')] - αlogπ(ã'|s') ) 
+            with torch.no_grad():
+                next_pi_action, next_log_pi = self.select_action(buf_next_state)
+                q_target = torch.min(self.q1_target(buf_next_state, next_pi_action), 
+                                    self.q2_target(buf_next_state, next_pi_action))
+                target = (buf_reward + self.discount_factor * (1 - buf_done)
+                    * (q_target - self.entropy_scaling_factor * next_log_pi))
 
-            # Update Q function gradients
+            # Update Q-function (Q(s,a)) gradients
+            q1 = self.q1(buf_state, buf_action)
+            q1_loss = self.q1_loss(q1, target)
+            self.q1_optimizer.zero_grad()
+            q1_loss.backward()
+            self.q1_optimizer.step()
+        
+            q2 = self.q2(buf_state, buf_action)
+            q2_loss = self.q2_loss(q2, target)
+            self.q2_optimizer.zero_grad()
+            q2_loss.backward()
+            self.q2_optimizer.step()
 
-            # Update policy gradient
+            # Update policy gradient using Q(s, ã) and αlogπ(ã(s)|s)
+            pi_action, log_pi = self.select_action(buf_state)
+            weighted_entropy =  self.entropy_scaling_factor * log_pi
+            actor_loss = self.actor_loss(weighted_entropy, self.q1(buf_state, pi_action),
+                 self.q2(buf_state, pi_action))
+            self.actor_optimizer.zero_grad()
+            actor_loss.backward()
+            self.actor_optimizer.step()
 
             # Update target networks
+            with torch.no_grad():
+                for target_parameter, parameter in zip(self.q1_target.parameters(),
+                    self.q1.parameters()):
+                    target_parameter.copy_(self.target_smooth_coef * target_parameter
+                        + (1 - self.target_smooth_coef) * parameter)
 
-
+                for target_parameter, parameter in zip(self.q2_target.parameters(),
+                    self.q2.parameters()):
+                    target_parameter.copy_(self.target_smooth_coef * target_parameter
+                        + (1 - self.target_smooth_coef) * parameter)
         return
 
 
