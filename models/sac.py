@@ -8,6 +8,7 @@ https://github.com/rail-berkeley/hil-serl/blob/main/serl_launcher/serl_launcher/
 
 from dataclasses import dataclass
 import math
+from pathlib import Path
 from collections import deque
 import random
 
@@ -268,6 +269,27 @@ class SACAgent():
                         + (1 - self.target_smooth_coef) * parameter)
         return
 
+    def save_checkpoint(self, path:str):
+        """
+        Save model and optimizer state.
 
+        Args:
+            path: Checkpoint file path.
+        """
+        checkpoint_path = Path(path)
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+
+        checkpoint = {
+            "actor": self.actor.state_dict(),
+            "q1": self.q1.state_dict(),
+            "q2": self.q2.state_dict(),
+            "q1_target": self.q1_target.state_dict(),
+            "q2_target": self.q2_target.state_dict(),
+            "actor_optimizer": self.actor_optimizer.state_dict(),
+            "q1_optimizer": self.q1_optimizer.state_dict(),
+            "q2_optimizer": self.q2_optimizer.state_dict(),
+        }
+
+        torch.save(checkpoint, checkpoint_path)
 
 
