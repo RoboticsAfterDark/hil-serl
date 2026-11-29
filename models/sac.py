@@ -122,7 +122,7 @@ class SACAgent():
         done: torch.Tensor
 
     def __init__(self, state_dim:int, action_dim:int, policy_updates_per_env_step:int=1,
-                 replay_buffer_size:int=10_000_000, batch_size:int=256, learning_rate:int=3e-4,
+                 replay_buffer_size:int=10_000_000, batch_size:int=256, learning_rate:float=3e-4,
                  discount_factor:float=0.99, entropy_scaling_factor:float=0.2,
                  target_smooth_coef:float=0.995):
 
@@ -183,7 +183,7 @@ class SACAgent():
 
         # Now get logprob: https://github.com/openai/spinningup/blob/038665d62d569055401d91856abb287263096178/spinup/algos/pytorch/sac/core.py#L59
         log_prob = (torch.distributions.Normal(mean, std).log_prob(u).sum(dim=-1) 
-                    - (2 * (math.log(2) - u - torch.softplus(-2*u))).sum(dim=1)).unsqueeze(-1)
+                    - (2 * (math.log(2) - u - torch.nn.functional.softplus(-2*u))).sum(dim=1)).unsqueeze(-1)
 
         return action, log_prob
 
