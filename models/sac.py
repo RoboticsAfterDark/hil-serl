@@ -38,6 +38,16 @@ class QNetwork(nn.Module):
         )
 
     def forward(self, state: torch.Tensor, action: torch.Tensor):
+        """
+        Predict Q values from states and actions.
+
+        Args:
+            state (batch_size, state_dim): States, s.
+            action (batch_size, action_dim): Actions, a.
+
+        Returns:
+            (batch_size, 1) Predicted Q values, Q(s,a).
+        """
         return self.q_value_network(torch.cat((state, action), dim=-1))
 
 
@@ -66,6 +76,16 @@ class ActorNetwork(nn.Module):
         self.log_std_head = nn.Linear(256, action_dim)
 
     def forward(self, state: torch.Tensor):
+        """
+        Predict Gaussian policy parameters from states.
+
+        Args:
+            state (batch_size, state_dim): States, s.
+
+        Returns:
+            (batch_size, action_dim) Action means.
+            (batch_size, action_dim) Action log standard deviations.
+        """
         shared_features = self.backbone(state)
         mean = self.mean_head(shared_features)
         log_std = self.log_std_head(shared_features)
@@ -84,7 +104,16 @@ class QNetworkLoss(nn.Module):
         self.mse_loss = nn.MSELoss()
 
     def forward(self, q_prediction: torch.Tensor, target_value: torch.Tensor):
+        """
+        Calculate Q-network mean squared error.
 
+        Args:
+            q_prediction (batch_size, 1): Predicted Q values.
+            target_value (batch_size, 1): Target Q values.
+
+        Returns:
+            Scalar MSE loss.
+        """
         loss = self.mse_loss(q_prediction, target_value)
 
         return loss
@@ -101,7 +130,17 @@ class ActorLoss(nn.Module):
 
     def forward(self, weighted_entropy: torch.Tensor, q1_prediction: torch.Tensor,
                 q2_prediction: torch.Tensor):
+        """
+        Calculate the actor loss from entropy and predicted Q values.
 
+        Args:
+            weighted_entropy (batch_size, 1): Alpha-scaled policy log probabilities.
+            q1_prediction (batch_size, 1): First Q-network predictions.
+            q2_prediction (batch_size, 1): Second Q-network predictions.
+
+        Returns:
+            Scalar actor loss.
+        """
         loss = (weighted_entropy - torch.minimum(q1_prediction, q2_prediction)).mean()
 
         return loss
@@ -126,6 +165,20 @@ class SACAgent():
                  replay_buffer_size:int=10_000_000, batch_size:int=256, learning_rate:float=3e-4,
                  discount_factor:float=0.99, entropy_scaling_factor:float=0.2,
                  target_smooth_coef:float=0.995):
+        """
+        Initialize SAC networks, optimizers, losses, and replay buffer.
+
+        Args:
+            state_dim: Number of state features.
+            action_dim: Number of action features.
+            policy_updates_per_env_step: Policy and critic updates per replay update.
+            replay_buffer_size: Maximum replay buffer transition count.
+            batch_size (256): Replay batch size.
+            learning_rate (3e-4): Adam learning rate.
+            discount_factor (0.99): Discount factor, gamma.
+            entropy_scaling_factor (0.2): Entropy weight, alpha.
+            target_smooth_coef (0.995): Target-network retention coefficient.
+        """
 
         self.actor = ActorNetwork(state_dim, action_dim)
 
