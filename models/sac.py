@@ -293,3 +293,22 @@ class SACAgent():
         torch.save(checkpoint, checkpoint_path)
 
 
+    def load_checkpoint(self, path: str) -> None:
+        """
+        Load saved network and optimizer state.
+
+        Args:
+            path: Checkpoint file path.
+        """
+        checkpoint = torch.load(path, map_location="cpu")
+
+        self.actor.load_state_dict(checkpoint["actor"])
+        self.q1.load_state_dict(checkpoint["q1"])
+        self.q2.load_state_dict(checkpoint["q2"])
+        self.q1_target.load_state_dict(checkpoint["q1_target"])
+        self.q2_target.load_state_dict(checkpoint["q2_target"])
+
+        self.actor_optimizer.load_state_dict(checkpoint["actor_optimizer"])
+        self.q1_optimizer.load_state_dict(checkpoint["q1_optimizer"])
+        self.q2_optimizer.load_state_dict(checkpoint["q2_optimizer"])
+
