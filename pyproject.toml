@@ -6,6 +6,10 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "gymnasium>=1.4.0",
+    "ipykernel>=7.4.0",
+    "jupyter>=1.1.1",
+    "matplotlib>=3.11.2",
+    "pandas>=3.1.1",
     "pygame>=2.6.1",
     "torch==2.10.0",
     "torchvision==0.25.0",
